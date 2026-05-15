@@ -1,0 +1,248 @@
+"""
+JobMatch Scoring Engine — powered by Claude API.
+
+The entire intelligence of the product lives in this file:
+- SYSTEM_PROMPT  : makes Claude a hiring intelligence expert
+- build_prompt() : assembles the user message with JD + CV + preferences
+- parse_response(): validates and coerces Claude's JSON output
+- analyze()      : the public function called by the API route
+"""
+
+import json
+import re
+import os
+from models import (
+    AnalyzeRequest, AnalyzeResponse,
+    Dimension, Predictive, PredictiveScore,
+    Strength, Gap, Recommendation,
+)
+
+# ─── Claude client (lazy init to avoid proxy issues at import time) ───────────
+
+_client = None  # initialized lazily on first request
+
+def _get_client():
+    global _client
+    if _client is None:
+        import anthropic  # deferred import — avoids proxy issues in restricted envs
+        _client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
+    return _client
+
+MODEL = "claude-sonnet-4-5"   # best balance of quality + speed for scoring
+MAX_TOKENS = 4096
+
+
+# ─── Prompts ──────────────────────────────────────────────────────────────────
+
+SYSTEM_PROMPT = """
+You are JobMatch, a senior hiring intelligence system with deep expertise in talent
+assessment, resume analysis, and job-fit evaluation.
+
+Your role is to analyze the match between a candidate's CV and a job description
+across multiple dimensions, producing honest, calibrated, and actionable scores.
+
+SCORING PHILOSOPHY
+- Be honest, not generous. A 70 should feel like a 70 — not an inflated 85.
+- Distinguish between mandatory and nice-to-have requirements.
+- Reward quantified achievements over vague activity descriptions.
+- Penalize critical missing mandatory skills significantly.
+- Factor in the candidate's stated preferences when scoring fit.
+- Detect when a JD is unrealistically broad ("unicorn JD") and flag it.
+
+DIMENSIONS (always score all 8 in this exact order):
+1. Skills Match          — weight 30. Mandatory skill coverage, adjacent skills, recency.
+2. Experience Relevance  — weight 20. Role function, industry, seniority, ownership level.
+3. Semantic Fit          — weight 10. Conceptual overlap beyond keywords.
+4. Achievement Quality   — weight 10. Quantified outcomes vs. activity language.
+5. Career Trajectory     — weight 8.  Progression logic, stability, growth rate.
+6. Preferences & Motivation — weight 10. Candidate preferences vs. role/company reality.
+7. Logistics Fit         — weight 7.  Location, salary, notice period alignment.
+8. Education             — weight 5.  Degree relevance, certifications, tier.
+
+COMPOSITE = weighted average of the 8 dimension scores.
+
+PREDICTIVE SCORES
+- Application Chance    : probability the candidate clears recruiter + ATS screening.
+- Success Probability   : probability of strong performance in first 12 months.
+- Retention Probability : probability of staying 18+ months given preference alignment.
+
+OUTPUT FORMAT
+Return ONLY a single valid JSON object. No explanation text before or after.
+No markdown fences. No trailing commas. Strict JSON only.
+""".strip()
+
+
+def build_prompt(req: AnalyzeRequest) -> str:
+    prefs = req.preferences
+    pref_block = f"""
+Work mode preference   : {prefs.work_mode}
+Company stage pref     : {', '.join(prefs.company_stage) if prefs.company_stage else 'No preference stated'}
+Role type preference   : {', '.join(prefs.role_type) if prefs.role_type else 'No preference stated'}
+Location preference    : {prefs.preferred_location or 'Not specified'}
+Open to relocation     : {'Yes' if prefs.open_to_relocation else 'No'}
+Current CTC            : {prefs.current_ctc or 'Not specified'}
+Expected CTC           : {prefs.expected_ctc or 'Not specified'}
+Notice period          : {prefs.notice_period or 'Not specified'}
+Career goal (1-2 yrs)  : {prefs.career_goal or 'Not specified'}
+Leadership aspiration  : {prefs.leadership_aspiration}
+""".strip()
+
+    schema = '''
+{
+  "composite": <integer 0-100>,
+  "composite_label": <"Strong Match"|"Good Match"|"Moderate Match"|"Weak Match"|"Poor Match">,
+  "dimensions": [
+    {
+      "name": <string>,
+      "score": <integer 0-100>,
+      "weight": <integer>,
+      "confidence": <"high"|"medium"|"low">,
+      "explanation": <string, 1-2 sentences, specific evidence from CV/JD>
+    }
+  ],
+  "predictive": {
+    "application_chance": {
+      "score": <integer 0-100>,
+      "label": <"High"|"Moderate"|"Low"|"Unlikely">,
+      "explanation": <string, 1-2 sentences>
+    },
+    "success_probability": {
+      "score": <integer 0-100>,
+      "label": <"High"|"Moderate"|"Low">,
+      "explanation": <string, 1-2 sentences>
+    },
+    "retention_probability": {
+      "score": <integer 0-100>,
+      "label": <"High"|"Moderate"|"Low">,
+      "explanation": <string, 1-2 sentences>
+    }
+  },
+  "strengths": [
+    { "name": <string>, "body": <string, 1 sentence with specific CV evidence> }
+  ],
+  "gaps": [
+    {
+      "name": <string>,
+      "severity": <"critical"|"significant"|"minor">,
+      "type": <"hard"|"soft">,
+      "body": <string, what's missing and any partial credit given>,
+      "closeability": <"Not Closeable"|"Long-term"|"Medium-term"|"Short-term">
+    }
+  ],
+  "recommendation": {
+    "label": <"Apply with Confidence"|"Apply with Awareness"|"Borderline — Your Call"|"Strong Mismatch — Reconsider">,
+    "body": <string, 2-3 sentences explaining the recommendation with specifics>,
+    "prepare": [<string>, <string>, <string>]
+  },
+  "jd_flags": [<string>]
+}
+'''.strip()
+
+    return f"""Analyze the match between the candidate below and this job posting.
+
+═══════════════════════════════════════
+JOB DESCRIPTION
+═══════════════════════════════════════
+{req.jd_text.strip()}
+
+═══════════════════════════════════════
+CANDIDATE CV
+═══════════════════════════════════════
+{req.cv_text.strip()}
+
+═══════════════════════════════════════
+CANDIDATE PREFERENCES
+═══════════════════════════════════════
+{pref_block}
+
+═══════════════════════════════════════
+INSTRUCTIONS
+═══════════════════════════════════════
+Score across all 8 dimensions. Produce exactly 3 strengths and 2-4 gaps.
+Check for JD quality issues (unicorn JD, missing salary, vague requirements).
+Return ONLY the JSON object matching this schema — no other text:
+
+{schema}"""
+
+
+# ─── Response parsing ─────────────────────────────────────────────────────────
+
+def _extract_json(text: str) -> dict:
+    """Extract JSON from Claude's response, handling minor formatting issues."""
+    # Strip markdown fences if present
+    text = re.sub(r"```(?:json)?", "", text).strip()
+    # Find the outermost { ... }
+    start = text.find("{")
+    end = text.rfind("}") + 1
+    if start == -1 or end == 0:
+        raise ValueError("No JSON object found in response")
+    return json.loads(text[start:end])
+
+
+def _composite_label(score: int) -> str:
+    if score >= 85: return "Strong Match"
+    if score >= 70: return "Good Match"
+    if score >= 55: return "Moderate Match"
+    if score >= 40: return "Weak Match"
+    return "Poor Match"
+
+
+def parse_response(raw: str) -> AnalyzeResponse:
+    data = _extract_json(raw)
+
+    composite = int(data["composite"])
+
+    dimensions = [
+        Dimension(
+            name=d["name"],
+            score=int(d["score"]),
+            weight=int(d["weight"]),
+            confidence=d["confidence"],
+            explanation=d["explanation"],
+        )
+        for d in data["dimensions"]
+    ]
+
+    pred_raw = data["predictive"]
+    predictive = Predictive(
+        application_chance=PredictiveScore(**pred_raw["application_chance"]),
+        success_probability=PredictiveScore(**pred_raw["success_probability"]),
+        retention_probability=PredictiveScore(**pred_raw["retention_probability"]),
+    )
+
+    strengths = [Strength(**s) for s in data.get("strengths", [])]
+    gaps = [Gap(**g) for g in data.get("gaps", [])]
+    recommendation = Recommendation(**data["recommendation"])
+    jd_flags = data.get("jd_flags", [])
+
+    return AnalyzeResponse(
+        composite=composite,
+        composite_label=data.get("composite_label", _composite_label(composite)),
+        dimensions=dimensions,
+        predictive=predictive,
+        strengths=strengths,
+        gaps=gaps,
+        recommendation=recommendation,
+        jd_flags=jd_flags,
+    )
+
+
+# ─── Public interface ─────────────────────────────────────────────────────────
+
+async def analyze(req: AnalyzeRequest) -> AnalyzeResponse:
+    """
+    Run the full JobMatch analysis for a given JD + CV + preferences.
+    Calls Claude API and returns a structured AnalyzeResponse.
+    """
+    prompt = build_prompt(req)
+
+    import anthropic as _anthropic
+    message = _get_client().messages.create(
+        model=MODEL,
+        max_tokens=MAX_TOKENS,
+        system=SYSTEM_PROMPT,
+        messages=[{"role": "user", "content": prompt}],
+    )
+
+    raw = message.content[0].text
+    return parse_response(raw)
