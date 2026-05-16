@@ -22,10 +22,21 @@ class Preferences(BaseModel):
     leadership_aspiration: str = "Open to either"
 
 
+class JobMeta(BaseModel):
+    platform:       str | None = None   # linkedin, indeed, greenhouse, etc.
+    posted_text:    str | None = None   # raw string e.g. "Posted 3 days ago"
+    days_ago:       int | None = None   # parsed integer days since posting
+    applicants:     str | None = None   # "early" | "low" | "medium" | "high" | "very_high"
+    applicants_text:str | None = None   # raw string e.g. "Over 200 applicants"
+    url:            str | None = None
+    title:          str | None = None
+
+
 class AnalyzeRequest(BaseModel):
     jd_text: str = Field(..., min_length=50,  description="Full job description text")
     cv_text: str = Field(..., min_length=100, description="Full CV / resume text")
     preferences: Preferences = Field(default_factory=Preferences)
+    job_meta: JobMeta | None = None
 
 
 # ─── Response ─────────────────────────────────────────────────────────────────

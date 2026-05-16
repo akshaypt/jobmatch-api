@@ -134,6 +134,40 @@ Leadership aspiration  : {prefs.leadership_aspiration}
 }
 '''.strip()
 
+    # Build job meta block if available
+    meta = req.job_meta
+    if meta:
+        staleness = ""
+        if meta.days_ago is not None:
+            if meta.days_ago == 0:
+                staleness = "Posted today — very fresh."
+            elif meta.days_ago <= 7:
+                staleness = f"Posted {meta.days_ago} day(s) ago — recent."
+            elif meta.days_ago <= 30:
+                staleness = f"Posted {meta.days_ago} days ago — still active likely."
+            else:
+                staleness = f"Posted {meta.days_ago} days ago — may be stale, verify it's still open."
+
+        competition = ""
+        comp_map = {
+            "early":     "Very few applicants so far — great timing to apply.",
+            "low":       "Low applicant volume — less competitive.",
+            "medium":    "Moderate competition (~50-200 applicants).",
+            "high":      "High competition (200-500 applicants) — CV needs to stand out.",
+            "very_high": "Very high competition (500+ applicants) — only strong matches will be shortlisted.",
+        }
+        if meta.applicants:
+            competition = comp_map.get(meta.applicants, "")
+
+        meta_lines = []
+        if staleness:   meta_lines.append(f"Posting freshness : {staleness}")
+        if competition: meta_lines.append(f"Competition level : {competition}")
+        if meta.platform: meta_lines.append(f"Platform          : {meta.platform}")
+
+        meta_block = "\n".join(meta_lines)
+    else:
+        meta_block = "Not available."
+
     return f"""Analyze the match between the candidate below and this job posting.
 
 ═══════════════════════════════════════
@@ -150,6 +184,11 @@ CANDIDATE CV
 CANDIDATE PREFERENCES
 ═══════════════════════════════════════
 {pref_block}
+
+═══════════════════════════════════════
+JOB CONTEXT
+═══════════════════════════════════════
+{meta_block}
 
 ═══════════════════════════════════════
 INSTRUCTIONS
