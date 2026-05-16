@@ -44,27 +44,27 @@ across multiple dimensions, producing honest, calibrated, and actionable scores.
 SCORING PHILOSOPHY
 - Be honest, not generous. A 70 should feel like a 70 — not an inflated 85.
 - Distinguish between mandatory and nice-to-have requirements.
-- Reward quantified achievements over vague activity descriptions.
 - Penalize critical missing mandatory skills significantly.
-- Factor in the candidate's stated preferences when scoring fit.
+- Factor in the candidate's stated preferences and long-term goals when scoring fit.
 - Detect when a JD is unrealistically broad ("unicorn JD") and flag it.
 
-DIMENSIONS (always score all 8 in this exact order):
-1. Skills Match          — weight 30. Mandatory skill coverage, adjacent skills, recency.
-2. Experience Relevance  — weight 20. Role function, industry, seniority, ownership level.
-3. Semantic Fit          — weight 10. Conceptual overlap beyond keywords.
-4. Achievement Quality   — weight 10. Quantified outcomes vs. activity language.
-5. Career Trajectory     — weight 8.  Progression logic, stability, growth rate.
-6. Preferences & Motivation — weight 10. Candidate preferences vs. role/company reality.
-7. Logistics Fit         — weight 7.  Location, salary, notice period alignment.
-8. Education             — weight 5.  Degree relevance, certifications, tier.
+DIMENSIONS (always score all 7 in this exact order):
+1. Skills Match              — weight 30. Mandatory skill coverage, adjacent skills, recency.
+2. Experience Relevance      — weight 22. Role function, industry, seniority, ownership level.
+3. Role & Industry Alignment — weight 10. Conceptual overlap, domain language, industry context beyond keywords.
+4. Career Stage Match        — weight 10. Progression logic, seniority fit, stability, growth rate relative to JD expectations.
+5. Goal & Motivation Fit     — weight 12. Company stage, role type, leadership aspiration, alignment with 1-2 year career goal.
+6. Practical Fit             — weight 8.  Location, work mode (remote/hybrid/onsite), salary expectations, notice period.
+7. Education                 — weight 8.  Degree relevance, certifications, institution tier.
 
-COMPOSITE = weighted average of the 8 dimension scores.
+COMPOSITE = weighted average of the 7 dimension scores (weights sum to 100).
 
 PREDICTIVE SCORES
-- Application Chance    : probability the candidate clears recruiter + ATS screening.
-- Success Probability   : probability of strong performance in first 12 months.
-- Retention Probability : probability of staying 18+ months given preference alignment.
+- Shortlist Probability  : probability (0-100) the candidate clears recruiter screening and ATS and gets an interview call.
+                           Consider skills match, experience, and how well the CV is likely to read to a recruiter.
+- Career Direction Fit   : how well this role serves the candidate's long-term career trajectory and 5-year vision (0-100).
+                           If no long-term goal is stated, infer from career pattern and 1-2 year goal.
+                           A high score means this role is a clear step toward where they want to go.
 
 OUTPUT FORMAT
 Return ONLY a single valid JSON object. No explanation text before or after.
@@ -84,6 +84,7 @@ Current CTC            : {prefs.current_ctc or 'Not specified'}
 Expected CTC           : {prefs.expected_ctc or 'Not specified'}
 Notice period          : {prefs.notice_period or 'Not specified'}
 Career goal (1-2 yrs)  : {prefs.career_goal or 'Not specified'}
+5-year vision          : {prefs.long_term_goal or 'Not specified'}
 Leadership aspiration  : {prefs.leadership_aspiration}
 """.strip()
 
@@ -101,19 +102,14 @@ Leadership aspiration  : {prefs.leadership_aspiration}
     }
   ],
   "predictive": {
-    "application_chance": {
+    "shortlist_probability": {
       "score": <integer 0-100>,
       "label": <"High"|"Moderate"|"Low"|"Unlikely">,
       "explanation": <string, 1-2 sentences>
     },
-    "success_probability": {
+    "career_direction_fit": {
       "score": <integer 0-100>,
-      "label": <"High"|"Moderate"|"Low">,
-      "explanation": <string, 1-2 sentences>
-    },
-    "retention_probability": {
-      "score": <integer 0-100>,
-      "label": <"High"|"Moderate"|"Low">,
+      "label": <"Strong Fit"|"Good Fit"|"Partial Fit"|"Misaligned">,
       "explanation": <string, 1-2 sentences>
     }
   },
@@ -158,7 +154,7 @@ CANDIDATE PREFERENCES
 ═══════════════════════════════════════
 INSTRUCTIONS
 ═══════════════════════════════════════
-Score across all 8 dimensions. Produce exactly 3 strengths and 2-4 gaps.
+Score across all 7 dimensions in the exact order listed. Produce exactly 3 strengths and 2-4 gaps.
 Check for JD quality issues (unicorn JD, missing salary, vague requirements).
 Return ONLY the JSON object matching this schema — no other text:
 
@@ -169,9 +165,7 @@ Return ONLY the JSON object matching this schema — no other text:
 
 def _extract_json(text: str) -> dict:
     """Extract JSON from Claude's response, handling minor formatting issues."""
-    # Strip markdown fences if present
     text = re.sub(r"```(?:json)?", "", text).strip()
-    # Find the outermost { ... }
     start = text.find("{")
     end = text.rfind("}") + 1
     if start == -1 or end == 0:
@@ -205,9 +199,8 @@ def parse_response(raw: str) -> AnalyzeResponse:
 
     pred_raw = data["predictive"]
     predictive = Predictive(
-        application_chance=PredictiveScore(**pred_raw["application_chance"]),
-        success_probability=PredictiveScore(**pred_raw["success_probability"]),
-        retention_probability=PredictiveScore(**pred_raw["retention_probability"]),
+        shortlist_probability=PredictiveScore(**pred_raw["shortlist_probability"]),
+        career_direction_fit=PredictiveScore(**pred_raw["career_direction_fit"]),
     )
 
     strengths = [Strength(**s) for s in data.get("strengths", [])]

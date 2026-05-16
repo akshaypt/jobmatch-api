@@ -17,7 +17,8 @@ class Preferences(BaseModel):
     current_ctc: str = ""                   # free text e.g. "32 LPA" or "$120k"
     expected_ctc: str = ""
     notice_period: str = ""                 # "Immediate", "30 days" etc.
-    career_goal: str = ""                   # free text, 1-3 sentences
+    career_goal: str = ""                   # 1-2 year goal, free text
+    long_term_goal: str = ""               # 5-year vision, free text
     leadership_aspiration: str = "Open to either"
 
 
@@ -44,9 +45,8 @@ class PredictiveScore(BaseModel):
 
 
 class Predictive(BaseModel):
-    application_chance: PredictiveScore
-    success_probability: PredictiveScore
-    retention_probability: PredictiveScore
+    shortlist_probability: PredictiveScore
+    career_direction_fit: PredictiveScore
 
 
 class Strength(BaseModel):
@@ -70,7 +70,7 @@ class Recommendation(BaseModel):
         "Strong Mismatch — Reconsider",
     ]
     body: str
-    prepare: list[str] = []                 # bullet points to address in interview
+    prepare: list[str] = []                 # talking points to address in interview
 
 
 class AnalyzeResponse(BaseModel):
